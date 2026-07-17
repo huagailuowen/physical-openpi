@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from typing_extensions import override
 
 from openpi.models import model as _model
+from openpi.models import physical_latent as _physical_latent
 from openpi.models import pi0_config
 import openpi.models.gemma as _gemma
 import openpi.models.siglip as _siglip
@@ -89,6 +90,17 @@ class Pi0(_model.BaseModel):
         )
         img.lazy_init(next(iter(config.fake_obs().images.values())), train=False, rngs=rngs)
         self.PaliGemma = nnx.Dict(llm=llm, img=img)
+        self.physical_latent_projector = (
+            _physical_latent.PhysicalLatentProjector(
+                input_dim=config.physical_latent_dim,
+                token_count=config.physical_latent_token_count,
+                token_width=paligemma_config.width,
+                hidden_dim=config.physical_latent_hidden_dim,
+                rngs=rngs,
+            )
+            if config.physical_latent_dim is not None
+            else None
+        )
         self.action_in_proj = nnx.Linear(config.action_dim, action_expert_config.width, rngs=rngs)
         if config.pi05:
             self.time_mlp_in = nnx.Linear(action_expert_config.width, action_expert_config.width, rngs=rngs)
@@ -131,6 +143,19 @@ class Pi0(_model.BaseModel):
             input_mask.append(obs.tokenized_prompt_mask)
             # full attention between image and language inputs
             ar_mask += [False] * tokenized_inputs.shape[1]
+
+        # Add environment-level physical latent tokens to the bidirectional prefix. This lets the image and language
+        # streams incorporate physical context, while the action suffix can query it through the existing attention.
+        if self.physical_latent_projector is not None:
+            if obs.physical_latent is None:
+                raise ValueError("physical_latent is required because physical latent conditioning is enabled.")
+            physical_tokens = self.physical_latent_projector(obs.physical_latent).astype(tokens[0].dtype)
+            tokens.append(physical_tokens)
+            input_mask.append(jnp.ones(physical_tokens.shape[:2], dtype=jnp.bool_))
+            ar_mask += [False] * physical_tokens.shape[1]
+        elif obs.physical_latent is not None:
+            raise ValueError("physical_latent was provided, but physical latent conditioning is disabled in Pi0Config.")
+
         tokens = jnp.concatenate(tokens, axis=1)
         input_mask = jnp.concatenate(input_mask, axis=1)
         ar_mask = jnp.array(ar_mask)

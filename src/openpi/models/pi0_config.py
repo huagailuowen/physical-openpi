@@ -29,6 +29,13 @@ class Pi0Config(_model.BaseModelConfig):
     # - the state input is part of the discrete language tokens rather than a continuous input that is part of the suffix
     # - the action expert uses adaRMSNorm to inject the flow matching timestep
     pi05: bool = False
+
+    # Optional environment-level physical latent conditioning. When enabled, a small MLP projects each latent vector
+    # into prefix tokens that image, language, and action tokens can attend to.
+    physical_latent_dim: int | None = None
+    physical_latent_token_count: int = 4
+    physical_latent_hidden_dim: int = 256
+
     # This config option is not used directly by the model, but it is read by the ModelTransformFactory.
     discrete_state_input: bool = None  # type: ignore
 
@@ -39,6 +46,12 @@ class Pi0Config(_model.BaseModelConfig):
             object.__setattr__(self, "max_token_len", 200 if self.pi05 else 48)
         if self.discrete_state_input is None:
             object.__setattr__(self, "discrete_state_input", self.pi05)
+        if self.physical_latent_dim is not None and self.physical_latent_dim <= 0:
+            raise ValueError("physical_latent_dim must be positive when physical latent conditioning is enabled.")
+        if self.physical_latent_token_count <= 0:
+            raise ValueError("physical_latent_token_count must be positive.")
+        if self.physical_latent_hidden_dim <= 0:
+            raise ValueError("physical_latent_hidden_dim must be positive.")
         if self.pytorch_compile_mode is not None:
             assert self.pytorch_compile_mode in [
                 "default",
@@ -78,12 +91,23 @@ class Pi0Config(_model.BaseModelConfig):
                     "right_wrist_0_rgb": image_mask_spec,
                 },
                 state=jax.ShapeDtypeStruct([batch_size, self.action_dim], jnp.float32),
+                physical_latent=(
+                    jax.ShapeDtypeStruct([batch_size, self.physical_latent_dim], jnp.float32)
+                    if self.physical_latent_dim is not None
+                    else None
+                ),
                 tokenized_prompt=jax.ShapeDtypeStruct([batch_size, self.max_token_len], jnp.int32),
                 tokenized_prompt_mask=jax.ShapeDtypeStruct([batch_size, self.max_token_len], bool),
             )
         action_spec = jax.ShapeDtypeStruct([batch_size, self.action_horizon, self.action_dim], jnp.float32)
 
         return observation_spec, action_spec
+
+    def get_physical_latent_only_freeze_filter(self) -> nnx.filterlib.Filter:
+        """Returns a filter that freezes everything except the physical latent projection head."""
+        if self.physical_latent_dim is None:
+            raise ValueError("Physical latent conditioning must be enabled before requesting its freeze filter.")
+        return nnx.Not(nnx_utils.PathRegex(".*physical_latent_projector.*"))
 
     def get_freeze_filter(self) -> nnx.filterlib.Filter:
         """Returns the freeze filter based on the model config."""

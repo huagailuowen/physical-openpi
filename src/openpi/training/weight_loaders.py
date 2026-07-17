@@ -50,8 +50,9 @@ class CheckpointWeightLoader(WeightLoader):
     def load(self, params: at.Params) -> at.Params:
         # We are loading np.ndarray and relying on the training code to properly convert and shard the params.
         loaded_params = _model.restore_params(download.maybe_download(self.params_path), restore_type=np.ndarray)
-        # Add all missing LoRA weights.
-        return _merge_params(loaded_params, params, missing_regex=".*lora.*")
+        # Add all missing LoRA and physical-latent head weights. Released checkpoints predate both optional modules,
+        # so their parameters must retain the values created during model initialization.
+        return _merge_params(loaded_params, params, missing_regex=".*(lora|physical_latent_projector).*")
 
 
 @dataclasses.dataclass(frozen=True)
